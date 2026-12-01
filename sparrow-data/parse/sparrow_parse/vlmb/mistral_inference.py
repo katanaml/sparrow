@@ -245,6 +245,15 @@ class MistralInference(ModelInference):
         Process and clean the model's raw output to format as JSON.
         """
         try:
+            # The chat call uses response_format json_object, so the answer is normally valid JSON as a whole.
+            # Parse it first: the pattern search below picks the first array of objects it finds, which would
+            # cut a full answer down to its inner "items" array (e.g. when lieferant_bank_info is []).
+            try:
+                formatted_json = json.loads(output_text.strip())
+                return json.dumps(formatted_json, indent=2, ensure_ascii=False)
+            except (json.JSONDecodeError, ValueError):
+                pass
+
             # Check if we have markdown code block markers
             if "```" in output_text:
                 # Handle markdown-formatted output
