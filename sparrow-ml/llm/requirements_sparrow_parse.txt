@@ -3,13 +3,14 @@ rich
 typer[all]
 fastapi==0.165.0
 uvicorn[standard]
-sparrow-parse[mlx]==1.6.3
+sparrow-parse[mlx]==1.6.4
 genson==1.4.0
 jsonschema==4.26.0
 python-dotenv
 python-box
 torchvision
 oracledb==26.2.0
+mcp==2.3.0
 beautifulsoup4==4.15.0
 # git+https://github.com/huggingface/transformers.git
 
