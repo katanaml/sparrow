@@ -1,4 +1,5 @@
 from mistralai.client import Mistral
+from mistralai.client.utils import RetryConfig, BackoffStrategy
 from sparrow_parse.vlmb.inference_base import ModelInference
 from concurrent.futures import ThreadPoolExecutor
 import os
@@ -29,6 +30,8 @@ class MistralInference(ModelInference):
       MISTRAL_API_KEY      (required)
       MISTRAL_SERVER_URL   (optional, default is the EU endpoint)
       MISTRAL_MAX_WORKERS  (optional, pages processed in parallel, default 4)
+      MISTRAL_RETRY_SECONDS (optional, how long a failed call is retried with backoff, default 60, 0 = no retry;
+                           retried: 429, 500-504 and Cloudflare 520-524, and connection errors)
       MISTRAL_SHOW_PROMPT  (optional, 1/true/yes/on: print the text sent to the chat model, for debugging)
       MISTRAL_SHOW_THINKING (optional, 1/true/yes/on: print the chat model's thinking, for debugging)
 
@@ -42,6 +45,12 @@ class MistralInference(ModelInference):
 
     # Pages processed in parallel. Override with MISTRAL_MAX_WORKERS.
     DEFAULT_MAX_WORKERS = 4
+
+    # Time a failed call is retried (seconds). Override with MISTRAL_RETRY_SECONDS, 0 switches retry off.
+    DEFAULT_RETRY_SECONDS = 60
+
+    # HTTP status codes that are retried: rate limit / capacity (429), server errors, Cloudflare 52x
+    RETRY_STATUS_CODES = ["429", "500", "502", "503", "504", "520", "521", "522", "523", "524"]
 
     # Added to the prompt in the OCR + chat mode, followed by the OCR text
     OCR_TEXT_HEADER = "\n\nDocument text extracted by OCR (JSON list of blocks):\n"
@@ -86,12 +95,18 @@ class MistralInference(ModelInference):
         self.max_workers = self._read_max_workers()
         self.show_prompt = self._read_flag("MISTRAL_SHOW_PROMPT")
         self.show_thinking = self._read_flag("MISTRAL_SHOW_THINKING")
-        self.client = Mistral(api_key=api_key, server_url=self.server_url)
+        self.retry_seconds = self._read_retry_seconds()
+        retry_config = self._build_retry_config(self.retry_seconds)
+        if retry_config:
+            self.client = Mistral(api_key=api_key, server_url=self.server_url, retry_config=retry_config)
+        else:
+            self.client = Mistral(api_key=api_key, server_url=self.server_url)
         self.usage_log = []
         print("Mistral API key loaded for model: " + self.model_name)
         if self.ocr_model_name:
             print("Mistral OCR model: " + self.ocr_model_name)
-        print("Mistral endpoint: " + self.server_url + ", parallel pages: " + str(self.max_workers))
+        print("Mistral endpoint: " + self.server_url + ", parallel pages: " + str(self.max_workers)
+              + ", retry: " + (str(self.retry_seconds) + " s" if self.retry_seconds else "off"))
 
 
     @classmethod
@@ -107,6 +122,36 @@ class MistralInference(ModelInference):
         if workers < 1:
             raise ValueError("MISTRAL_MAX_WORKERS must be a positive integer, got: " + value)
         return workers
+
+
+    @classmethod
+    def _read_retry_seconds(cls):
+        """Read MISTRAL_RETRY_SECONDS (number >= 0), default 60. 0 means no retry."""
+        value = os.environ.get("MISTRAL_RETRY_SECONDS")
+        if not value:
+            return cls.DEFAULT_RETRY_SECONDS
+        try:
+            seconds = float(value)
+        except ValueError:
+            seconds = -1
+        if seconds < 0:
+            raise ValueError("MISTRAL_RETRY_SECONDS must be a number >= 0, got: " + value)
+        return seconds
+
+
+    @classmethod
+    def _build_retry_config(cls, seconds):
+        """
+        Retry with exponential backoff (2 s, 4 s, 8 s, ... up to 15 s, plus jitter) until `seconds` have passed.
+        A Retry-After header from Mistral overrides the computed wait. When the time is up, the last error is
+        raised as before. Returns None if seconds is 0.
+        """
+        if not seconds:
+            return None
+        backoff = BackoffStrategy(initial_interval=2000, max_interval=15000, exponent=2.0,
+                                  max_elapsed_time=int(seconds * 1000), jitter_ms=500)
+        return RetryConfig("backoff", backoff, retry_connection_errors=True,
+                           status_codes_override=cls.RETRY_STATUS_CODES)
 
 
     @staticmethod
