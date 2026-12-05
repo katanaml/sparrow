@@ -1,9 +1,9 @@
 python-multipart
 rich
 typer[all]
-fastapi==0.165.0
+fastapi==0.165.2
 uvicorn[standard]
-sparrow-parse[mlx]==1.6.4
+sparrow-parse[mlx]==1.6.6
 genson==1.4.0
 jsonschema==4.26.0
 python-dotenv
