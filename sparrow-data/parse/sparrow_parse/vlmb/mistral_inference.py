@@ -247,15 +247,73 @@ class MistralInference(ModelInference):
         return html
 
 
-    def blocks_to_elements(self, page):
+    @staticmethod
+    def _parse_table_rows(html):
+        """
+        Parse simple Mistral table HTML into rows of cells: [[(text, colspan), ...], ...].
+        <br> and line breaks inside a cell become "\n", other tags are removed, entities are kept.
+        """
+        rows = []
+        for row_html in re.findall(r"<tr[^>]*>(.*?)</tr>", html, flags=re.DOTALL | re.IGNORECASE):
+            cells = []
+            for attrs, inner in re.findall(r"<t[dh]([^>]*)>(.*?)</t[dh]>", row_html, flags=re.DOTALL | re.IGNORECASE):
+                inner = re.sub(r"<br\s*/?>", "\n", inner, flags=re.IGNORECASE)
+                inner = re.sub(r"<[^>]+>", "", inner)
+                lines = [re.sub(r"[ \t]+", " ", line).strip() for line in inner.split("\n")]
+                text = "\n".join(line for line in lines if line)
+                span = re.search(r"colspan=[\"']?(\d+)", attrs)
+                cells.append((text, int(span.group(1)) if span else 1))
+            if cells:
+                rows.append(cells)
+        return rows
+
+
+    @staticmethod
+    def _rows_to_html(header, body):
+        """Build <table><thead>..</thead><tbody>..</tbody></table>, "\n" inside a cell becomes <br>."""
+        def cell(tag, text):
+            return f"<{tag}>" + text.replace("\n", "<br>") + f"</{tag}>"
+        head = "<tr>" + "".join(cell("th", c) for c in header) + "</tr>"
+        rows = "".join("<tr>" + "".join(cell("td", c) for c in row) + "</tr>" for row in body)
+        return f"<table><thead>{head}</thead><tbody>{rows}</tbody></table>"
+
+
+    @classmethod
+    def table_to_elements(cls, html):
+        """
+        Give a Mistral table (table_format="html") the same HTML structure as dots.ocr returns:
+        the header row in <thead> with <th> cells, the other rows in <tbody>, line breaks inside a cell as <br>.
+        The header row is the first row without a colspan cell. Rows above it that span the columns are titles
+        (e.g. "Transaktionen dieser Abrechnung"), they are returned as Text elements before the table.
+        The content of the cells is not changed.
+        """
+        rows = cls._parse_table_rows(html)
+        header_idx = next((i for i, cells in enumerate(rows) if all(span == 1 for _, span in cells)), None)
+        if header_idx is None:
+            return [{"category": "Table", "text": html}]
+
+        elements = []
+        for cells in rows[:header_idx]:
+            elements.extend({"category": "Text", "text": text} for text, _ in cells if text)
+
+        header = [text for text, _ in rows[header_idx]]
+        body = [[text for text, _ in cells] for cells in rows[header_idx + 1:]]
+        elements.append({"category": "Table", "text": cls._rows_to_html(header, body)})
+        return elements
+
+    def blocks_to_elements(self, page, dots_style_tables=False):
         """
         Convert the Mistral OCR blocks of one page into a list of elements: {"category": ..., "text": ...}.
         Bounding boxes are not needed by the pipeline, so they are left out.
+        With dots_style_tables the tables are reshaped like the dots.ocr output, see table_to_elements().
         """
         elements = []
         for block in page.blocks:
             text = block.content
             # With table_format="html", a table block's content is already the full table HTML
+            if block.type == "table" and text and dots_style_tables:
+                elements.extend(self.table_to_elements(text))
+                continue
             if block.type == "table" and text:
                 text = self.normalize_table_html(text)
             elements.append({
@@ -476,7 +534,7 @@ class MistralInference(ModelInference):
         return self._run_chat(file_path, data_url, prompt)
 
 
-    def _call_ocr(self, ocr_model, data_url):
+    def _call_ocr(self, ocr_model, data_url, dots_style_tables=False):
         """
         Call Mistral OCR on one image. Returns (ocr_response, elements, elapsed_seconds), where elements is the
         list of {"category": ..., "text": ...} for all pages (an image has one page).
@@ -500,7 +558,7 @@ class MistralInference(ModelInference):
             if not page.blocks:
                 print(f"Warning: page {page.index} returned no blocks (needs OCR 4 or newer with include_blocks=True)")
                 continue
-            elements.extend(self.blocks_to_elements(page))
+            elements.extend(self.blocks_to_elements(page, dots_style_tables))
 
         return ocr_response, elements, elapsed
 
@@ -508,8 +566,9 @@ class MistralInference(ModelInference):
     def _run_ocr_only(self, file_path, data_url):
         """
         OCR only. Returns a JSON string with a list of elements [{"category": ..., "text": ...}].
+        The tables get the same HTML structure as the dots.ocr output (see table_to_elements).
         """
-        ocr_response, elements, elapsed = self._call_ocr(self.model_name, data_url)
+        ocr_response, elements, elapsed = self._call_ocr(self.model_name, data_url, dots_style_tables=True)
         usage = self._build_usage("ocr", self.model_name, elapsed, ocr_response=ocr_response, file_path=file_path)
         return json.dumps(elements, indent=2, ensure_ascii=False), [usage]
 

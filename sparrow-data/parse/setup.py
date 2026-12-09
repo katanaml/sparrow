@@ -8,7 +8,7 @@ with open("requirements.txt", "r", encoding="utf-8") as fh:
 
 setup(
     name="sparrow-parse",
-    version="1.6.6",
+    version="1.6.7",
     author="Andrej Baranovskij",
     author_email="andrejus.baranovskis@gmail.com",
     description="Sparrow Parse is a Python package (part of Sparrow) for parsing and extracting information from documents.",
@@ -33,7 +33,7 @@ setup(
                 "numpy==2.5.5",
                 "mistralai==3.11.0",
                 "mlx==0.32.5; sys_platform == 'darwin' and platform_machine == 'arm64'",
-                "mlx-vlm==0.8.3; sys_platform == 'darwin' and platform_machine == 'arm64'",
+                "mlx-vlm==0.8.4; sys_platform == 'darwin' and platform_machine == 'arm64'",
             ],
             "linux": [
                 "transformers==5.9.0",
@@ -50,7 +50,7 @@ setup(
                 "numpy==2.5.5",
                 "mistralai==3.11.0",
                 "mlx==0.32.5; sys_platform == 'darwin' and platform_machine == 'arm64'",
-                "mlx-vlm==0.8.3; sys_platform == 'darwin' and platform_machine == 'arm64'",
+                "mlx-vlm==0.8.4; sys_platform == 'darwin' and platform_machine == 'arm64'",
                 "vllm==0.23.0; sys_platform == 'linux'",
             ],
         },
