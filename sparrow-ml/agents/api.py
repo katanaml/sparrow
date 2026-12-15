@@ -420,7 +420,7 @@ if __name__ == "__main__":
     parser.add_argument('--port', type=int, default=8003)
     args = parser.parse_args()
 
-    uvicorn.run("api:app", host="0.0.0.0", port=args.port, reload=True)
+    uvicorn.run("api:app", host="0.0.0.0", port=args.port, reload=True, loop="asyncio")
 
     # http://127.0.0.1:8003/api/v1/sparrow-agents/docs
 
