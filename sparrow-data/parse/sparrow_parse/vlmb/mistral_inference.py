@@ -24,7 +24,10 @@ class MistralInference(ModelInference):
         text only (no image). The prompt and hints are sent unchanged, the OCR text is appended after them.
 
     Several images (pages) are processed in parallel, the results keep the order of the images.
-    A failed OCR or chat call raises an error for the whole document.
+    A failed OCR or chat call raises an error for the whole document, and so does an empty chat answer.
+
+    Chat model settings (reasoning effort, temperature) are picked by model name, see MODEL_SETTINGS:
+    Small 4, Large 4, Mistral 5 Nano and Mistral 5 Flash.
 
     Settings from the environment:
       MISTRAL_API_KEY      (required)
@@ -51,6 +54,19 @@ class MistralInference(ModelInference):
 
     # HTTP status codes that are retried: rate limit / capacity (429), server errors, Cloudflare 52x
     RETRY_STATUS_CODES = ["429", "500", "502", "503", "504", "520", "521", "522", "523", "524"]
+
+    # Chat model settings, matched against the start of the model name (first match wins).
+    #   reasoning_effort: None = parameter not sent (the model default applies)
+    #   temperature:      Mistral 5 recommends 1.0 with top_p=1.0, greedy decoding is not advised
+    MODEL_SETTINGS = (
+        # Large models run with low reasoning: the accuracy is the same as with the default, but faster
+        (r"mistral-large", {"reasoning_effort": "low", "temperature": 0}),
+        # Mistral 5 Nano/Flash (also the dated aliases, e.g. mistral-5-0-flash). Effort: low, high (API default), max
+        (r"mistral-5-(0-)?(nano|flash)", {"reasoning_effort": "low", "temperature": 1.0}),
+    )
+
+    # Small 4 and any model not listed above
+    DEFAULT_MODEL_SETTINGS = {"reasoning_effort": None, "temperature": 0}
 
     # Added to the prompt in the OCR + chat mode, followed by the OCR text
     OCR_TEXT_HEADER = "\n\nDocument text extracted by OCR (JSON list of blocks):\n"
@@ -88,8 +104,9 @@ class MistralInference(ModelInference):
             if not self._is_ocr_name(ocr_model_name):
                 raise ValueError("Not an OCR model: " + ocr_model_name)
 
-        # Large models run with low reasoning: the accuracy is the same as with the default, but faster
-        self.reasoning_effort = "low" if "large" in model_name.lower() else None
+        settings = self._model_settings(model_name)
+        self.reasoning_effort = settings["reasoning_effort"]
+        self.temperature = settings["temperature"]
 
         self.server_url = os.environ.get("MISTRAL_SERVER_URL", self.DEFAULT_SERVER_URL)
         self.max_workers = self._read_max_workers()
@@ -107,6 +124,16 @@ class MistralInference(ModelInference):
             print("Mistral OCR model: " + self.ocr_model_name)
         print("Mistral endpoint: " + self.server_url + ", parallel pages: " + str(self.max_workers)
               + ", retry: " + (str(self.retry_seconds) + " s" if self.retry_seconds else "off"))
+
+
+    @classmethod
+    def _model_settings(cls, model_name):
+        """Reasoning effort and temperature of a chat model, see MODEL_SETTINGS."""
+        name = model_name.lower()
+        for pattern, settings in cls.MODEL_SETTINGS:
+            if re.match(pattern, name):
+                return settings
+        return cls.DEFAULT_MODEL_SETTINGS
 
 
     @classmethod
@@ -434,7 +461,8 @@ class MistralInference(ModelInference):
     def _chat(self, content, label=None):
         """
         One chat call. Returns (answer_text, chat_response). The answer is the JSON text without the model's
-        thinking. temperature=0 needs top_p=1 on Large models (greedy sampling).
+        thinking. temperature depends on the model (see MODEL_SETTINGS), top_p is always 1: Large models
+        need it with temperature=0 (greedy sampling), Mistral 5 recommends it.
 
         :param content: The message content (text, or a list of text/image parts).
         :param label: Name shown in the debug output (the file name), as pages run in parallel.
@@ -462,7 +490,7 @@ class MistralInference(ModelInference):
                 }
             ],
             response_format={"type": "json_object"},
-            temperature=0,
+            temperature=self.temperature,
             top_p=1,
             **params
         )
@@ -470,6 +498,10 @@ class MistralInference(ModelInference):
         if self.show_thinking:
             print(f"=== THINKING, {label} ===\n{escape(thinking) if thinking else '(none returned)'}\n"
                   f"=== END OF THINKING ===")
+        # Reasoning can use the whole token budget and leave no answer, do not return that as a result
+        if not answer.strip():
+            raise RuntimeError(f"{self.model_name} returned an empty answer for {label} "
+                               f"(finish_reason={chat_response.choices[0].finish_reason})")
         return answer, chat_response
 
 

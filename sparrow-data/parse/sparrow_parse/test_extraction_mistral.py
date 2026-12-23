@@ -1,4 +1,5 @@
 import os
+import sys
 import base64
 import json
 import re
@@ -27,9 +28,27 @@ PROMPT = 'retrieve [{"instrument_name":"str", "valuation":"int"}]. return respon
 # Print the prompt before the chat call (debug)
 SHOW_PROMPT = True
 
-# Reasoning effort sent to the API. None = parameter not sent (the model default applies).
-# Small 4: "none" or "high". Large 4: "low", "medium" or "high".
-REASONING_EFFORT = "low"
+# Chat models supported by this script (model id -> settings).
+#   efforts:     reasoning_effort values the model accepts
+#   temperature: sampling temperature (Mistral 5 recommends 1.0 with top_p=1.0, greedy decoding is not advised)
+# Mistral 5 Nano/Flash are public previews (released 2026-12-17), 1M context, text + image input.
+MODELS = {
+    "mistral-small-2603": {"efforts": ("none", "high"), "default_effort": "none", "temperature": 0},
+    "mistral-large-4": {"efforts": ("low", "medium", "high"), "default_effort": "low", "temperature": 0},
+    "mistral-5-nano": {"efforts": ("low", "high", "max"), "default_effort": "low", "temperature": 1.0},
+    "mistral-5-flash": {"efforts": ("low", "high", "max"), "default_effort": "low", "temperature": 1.0},
+}
+# Fallback for model ids not listed above (no effort parameter sent)
+DEFAULT_MODEL_SETTINGS = {"efforts": None, "default_effort": None, "temperature": 0}
+
+# Reasoning effort override. None = use the model's default_effort from MODELS above.
+# Can also be passed as the 2nd command line argument. Valid values per model:
+# Small 4: "none" or "high". Large 4: "low", "medium" or "high". Mistral 5 Nano/Flash: "low", "high" or "max".
+REASONING_EFFORT = None
+
+# Max completion tokens. None = not sent. Mistral 5 reasoning can eat the whole budget and leave an empty answer,
+# so raise this (or lower the effort) if you get "empty answer".
+MAX_TOKENS = None
 # Print the model's thinking (only returned when reasoning is on)
 SHOW_THINKING = True
 
@@ -187,6 +206,11 @@ def run_ocr(client, model, data_url):
     return results
 
 
+def effective_effort(model):
+    """Reasoning effort actually sent: the override if set, else the model's default (None = not sent)."""
+    return REASONING_EFFORT or MODELS.get(model, DEFAULT_MODEL_SETTINGS)["default_effort"]
+
+
 def split_content(content):
     """
     Split message content into (answer_text, thinking_text).
@@ -215,9 +239,17 @@ def run_chat(client, model, data_url, prompt):
     if data_url:
         content.append({"type": "image_url", "image_url": data_url})
 
+    settings = MODELS.get(model, DEFAULT_MODEL_SETTINGS)
+
     extra_params = {}
-    if REASONING_EFFORT:
-        extra_params["reasoning_effort"] = REASONING_EFFORT
+    effort = effective_effort(model)
+    if effort:
+        allowed = settings["efforts"]
+        if allowed and effort not in allowed:
+            raise ValueError(f"{model} does not support reasoning_effort={effort!r}, use one of {allowed}")
+        extra_params["reasoning_effort"] = effort
+    if MAX_TOKENS:
+        extra_params["max_tokens"] = MAX_TOKENS
 
     chat_response = client.chat.complete(
         model=model,
@@ -228,8 +260,8 @@ def run_chat(client, model, data_url, prompt):
             }
         ],
         response_format={"type": "json_object"},
-        temperature=0,
-        top_p=1,  # Large 4 rejects temperature=0 unless top_p is 1 (greedy sampling)
+        temperature=settings["temperature"],
+        top_p=1,  # Large 4 rejects temperature=0 unless top_p is 1 (greedy sampling); Mistral 5 recommends top_p=1.0
         **extra_params
     )
 
@@ -241,6 +273,11 @@ def run_chat(client, model, data_url, prompt):
     if SHOW_THINKING and thinking:
         print("=== THINKING ===")
         print(escape(thinking))
+    if not answer.strip():
+        raise RuntimeError(
+            f"{model} returned an empty answer (finish_reason={chat_response.choices[0].finish_reason}). "
+            "Reasoning probably used the whole token budget: lower REASONING_EFFORT or raise MAX_TOKENS."
+        )
     result = json.loads(answer)
     print("=== EXTRACTED JSON ===")
     print(json.dumps(result, indent=2, ensure_ascii=False))
@@ -300,8 +337,13 @@ def run_ocr_then_chat(client, ocr_model, chat_model, data_url, prompt):
 
 
 def main():
-    # Model to run: an OCR model (e.g. "mistral-ocr-4-1") or a chat model (e.g. "mistral-small-2603", "mistral-large-4")
-    model = "mistral-large-4"
+    # Model to run: an OCR model (e.g. "mistral-ocr-4-1") or a chat model:
+    # "mistral-small-2603" (Small 4), "mistral-large-4", "mistral-5-nano", "mistral-5-flash"
+    # Override from the command line: python test_extraction_mistral.py mistral-5-flash [effort]
+    global REASONING_EFFORT
+    model = sys.argv[1] if len(sys.argv) > 1 else "mistral-5-flash"
+    if len(sys.argv) > 2:
+        REASONING_EFFORT = sys.argv[2]
     # Optional OCR model. If set together with a chat model, OCR runs first and the chat model gets its text
     # (see OCR_CHAT_WITH_IMAGE). Set to None to send the image straight to the chat model.
     ocr_model = "mistral-ocr-4-1"
@@ -311,7 +353,7 @@ def main():
     client = Mistral(api_key=api_key, server_url=SERVER_URL)
     print(f"Using endpoint: {SERVER_URL}")
     print(f"Model: {model}, OCR model: {ocr_model}, image: {image_path}, "
-          f"reasoning effort: {REASONING_EFFORT or 'API default'}")
+          f"reasoning effort: {effective_effort(model) or 'API default'}")
 
     data_url = encode_image(image_path)
 
