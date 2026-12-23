@@ -1,16 +1,16 @@
 python-multipart
 rich
 typer[all]
-fastapi==0.166.0
+fastapi==0.168.4
 uvicorn[standard]
-sparrow-parse[mlx]==1.6.7
+sparrow-parse[mlx]==1.6.8
 genson==1.4.0
 jsonschema==4.26.0
 python-dotenv
 python-box
 torchvision
 oracledb==26.2.0
-mcp==2.3.0
+mcp==2.4.1
 beautifulsoup4==4.15.0
 # git+https://github.com/huggingface/transformers.git
 
